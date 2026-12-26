@@ -1,0 +1,7 @@
+node_modules/
+marketplace/
+.zcode-collab/
+.zcode/
+*.tmp
+*.log
+.DS_Store
