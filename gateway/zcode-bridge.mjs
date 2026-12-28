@@ -258,7 +258,7 @@ async function handle(req, res) {
         : (requestedMode === 'plan' ? `${cwd}#ro` : cwd);
     let started;
     try {
-      started = startTask(store, {
+      started = await startTask(store, {
         prompt: body.prompt,
         title: body.title || null,
         cwd,
@@ -271,6 +271,9 @@ async function handle(req, res) {
         tokenBudget: body.tokenBudget,
         idempotencyKey: body.idempotencyKey || null,
         resultJson: body.resultJson,
+        noDigest: body.noDigest,
+        refreshDigest: body.refreshDigest,
+        freshSession: body.freshSession,
         resume: body.resume || null,
         attach: body.attach || [],
         target: body.target || null,
@@ -401,7 +404,7 @@ async function handle(req, res) {
       const file = diff.slice(1);
       diff = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').slice(0, 20000) : '';
     }
-    const { task } = startTask(store, {
+    const { task } = await startTask(store, {
       prompt: REVIEW_PROMPT(diff, body.focus),
       cwd,
       mode: body.mode || 'yolo',
@@ -509,7 +512,7 @@ async function handle(req, res) {
     const body = await readBody(req);
     if (!body.name) return fail(res, 400, 'name is required');
     const prompt = `/${String(body.name).replace(/^\//, '')}${body.args ? ` ${body.args}` : ''}`;
-    const { task } = startTask(store, {
+    const { task } = await startTask(store, {
       prompt,
       cwd: normalizeCwd(body.cwd),
       mode: body.mode || config.defaultMode,

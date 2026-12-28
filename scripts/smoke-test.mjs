@@ -151,7 +151,7 @@ try {
     check('mcp tools/list (23 tools)', list.result?.tools?.length === 23, `count=${list.result?.tools?.length}`);
     const st = await mcpReq('tools/call', { name: 'zcode_status', arguments: {} });
     const stBody = JSON.parse(st.result?.content?.[0]?.text || '{}');
-    check('mcp zcode_status', stBody.ok === true && stBody.version === '0.3.0');
+    check('mcp zcode_status', stBody.ok === true && stBody.version === '0.3.1');
     const rd = await mcpReq('tools/call', { name: 'zcode_read_file', arguments: { path: 'hello.txt', limit: 1 } });
     const rdBody = JSON.parse(rd.result?.content?.[0]?.text || '{}');
     check('mcp zcode_read_file', rdBody.ok === true && rdBody.content === 'line1', rdBody.content);

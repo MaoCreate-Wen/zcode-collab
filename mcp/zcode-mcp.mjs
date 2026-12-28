@@ -9,7 +9,7 @@ import readline from 'node:readline';
 const GATEWAY = (process.env.ZCODE_BRIDGE_URL || 'http://127.0.0.1:3081').replace(/\/$/, '');
 const API = '/api/zcode-bridge';
 const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_INFO = { name: 'zcode-collab', version: '0.3.0' };
+const SERVER_INFO = { name: 'zcode-collab', version: '0.3.1' };
 
 // ------------------------------------------------------------------ gateway
 async function gw(method, path, body, timeoutMs = 60000) {
@@ -71,6 +71,9 @@ const TOOLS = [
         maxDepth: { type: 'number', description: '子树最大深度（默认 3）' },
         tokenBudget: { type: 'number', description: 'token 预算；超过时在结果标 budgetExceeded' },
         idempotencyKey: { type: 'string', description: '幂等键：同 key 的重复派单返回已有任务' },
+        freshSession: { type: 'boolean', description: 'true=强制新开会话（默认同类任务自动续在原会话以省 token）' },
+        noDigest: { type: 'boolean', description: 'true=不注入项目画像' },
+        refreshDigest: { type: 'boolean', description: 'true=重建项目画像' },
         resultJson: { type: 'boolean', description: '要求 worker 以 JSON 对象作答，解析到 task.result' },
         timeoutSec: { type: 'number', description: '硬超时（默认 3600s）；任务在活动时达 80% 会自动延长一次（最多 4 次），也可 zcode_task_extend 手动延长' },
         idleTimeoutSec: { type: 'number', description: '无任何活动的空闲超时（默认 600s，最小 300s）' },

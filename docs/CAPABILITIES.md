@@ -8,10 +8,10 @@
 | 能力 | MCP 工具 | 关键参数 | 网关端点 | 实现 |
 |---|---|---|---|---|
 | 健康检查 / 能力探测 | `zcode_status` | — | `GET /status` | `zcode-bridge.mjs` |
-| 下发任务 | `zcode_task` | `prompt, cwd, lane, mode, resume, attach, target, workflowMode, commit, timeoutSec, wait, waitSec` | `POST /tasks` | `worker.mjs` |
+| 下发任务 | `zcode_task` | `prompt, title, cwd, lane, mode, resume, attach, target, workflowMode, commit, timeoutSec, idleTimeoutSec, wait, waitSec, freshSession, noDigest, refreshDigest, parentTaskId, agent, maxDepth, tokenBudget, idempotencyKey, resultJson` | `POST /tasks` | `worker.mjs` |
 | 查任务 | `zcode_task_status` | `taskId` | `GET /tasks/:id` | `store.mjs` |
 | 列任务 | `zcode_task_list` | `status, lane, limit` | `GET /tasks` | `store.mjs` |
-| 取消任务 | `zcode_task_cancel` | `taskId` | `POST /tasks/:id/cancel` | `worker.mjs` |
+| 取消任务 | `zcode_task_cancel` | `taskId, cascade` | `POST /tasks/:id/cancel` | `worker.mjs` |
 | 事件驱动等待 | `zcode_wait` | `taskId, since, timeoutSec<=30` | `GET /tasks/:id/wait` | `zcode-bridge.mjs` |
 | 延长超时 | `zcode_task_extend` | `taskId, addSec` | `POST /tasks/:id/extend` | `worker.mjs` |
 | 追加指令 | `zcode_task_steer` | `taskId, text` | `POST /tasks/:id/steer` | `zcode-bridge.mjs` |
@@ -45,6 +45,10 @@
 | 写文件 | `zcode_bridge_write_file` | `path, content, mode, dryRun` | `POST /fs/write` |
 | 执行命令 | `zcode_bridge_exec` | `command, cwd, timeoutSec` | `POST /exec` |
 | 状态 / 绑定信息 | `zcode_bridge_status` | — | `GET /status` |
+| 派生子任务 | `zcode_bridge_spawn` | `prompt, title, agent, mode, cwd, tokenBudget` | `POST /tasks`（带 parentTaskId） |
+| 查看子任务 | `zcode_bridge_children` | — | `GET /tasks/:id/children` |
+| 等待子任务 | `zcode_bridge_wait_child` | `taskId, timeoutSec, since` | `GET /tasks/:id/wait` |
+| 任务间消息 | `zcode_bridge_message` | `taskId, text` | `POST /inbox` |
 | 会话开始 | hook `SessionStart` | stdin JSON | `POST /events`（`hook.SessionStart`） |
 | 用户提交 prompt | hook `UserPromptSubmit` | stdin JSON | `POST /events`（`hook.UserPromptSubmit`） |
 | 工具调用前 | hook `PreToolUse` | `tool_name, tool_input` | `POST /events`（`hook.PreToolUse`） |

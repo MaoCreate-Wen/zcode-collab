@@ -282,7 +282,7 @@ async function handleRpc(msg) {
     return rpcResult(id, {
       protocolVersion: params?.protocolVersion || '2025-06-18',
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'zcode-bridge', version: '0.3.0' },
+      serverInfo: { name: 'zcode-bridge', version: '0.3.1' },
     });
   }
   if (method === 'notifications/initialized' || method === 'notifications/cancelled') return null;

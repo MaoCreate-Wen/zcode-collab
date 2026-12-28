@@ -1,7 +1,7 @@
 # zcode-collab
 
 > ZCode × 任意 MCP Lead（Codex / ChatGPT / Claude / 自研客户端）的**双向**协作桥。
-> 参考 [FuJackGao/dsh-collab](https://github.com/FuJackGao/dsh-collab) 的「Lead 派发 → 执行端写码 → 独立审查 → 回传」拓扑，把执行端从 DeepSeek Harness 换成 **ZCode**，并把两端能力全部打通（A 端 23 个 MCP 工具 + B 端 8 个 MCP 工具 + 5 个钩子 + skill/command/agent + ZCode Protocol 双向 RPC）。
+> 参考 [FuJackGao/dsh-collab](https://github.com/FuJackGao/dsh-collab) 的「Lead 派发 → 执行端写码 → 独立审查 → 回传」拓扑，把执行端从 DeepSeek Harness 换成 **ZCode**，并把两端能力全部打通（A 端 23 个 MCP 工具 + B 端 12 个 MCP 工具 + 5 个钩子 + skill/command/agent + ZCode Protocol 双向 RPC）。
 
 ```
 ┌────────────────────────── A 端（Lead）───────────────────────────┐
@@ -21,7 +21,7 @@
 │   └─ store.mjs       任务 / 事件 / peer / inbox / ask 落盘         │
 │                                                                  │
 │ zcode-plugin/（安装进 ZCode 的本地插件）                           │
-│   ├─ mcp/bridge-server.mjs  B 端 8 个工具 zcode_bridge_*          │
+│   ├─ mcp/bridge-server.mjs  B 端 12 个工具 zcode_bridge_*         │
 │   ├─ hooks/hooks.json       5 个生命周期钩子 → POST /events       │
 │   ├─ skills/zcode-collab    B 端协作协议                          │
 │   ├─ commands/zcode-collab  /zcode-collab 斜杠命令                │
@@ -43,7 +43,7 @@ zcode-collab/
 │   ├── store.mjs            tasks/events/peers/inbox/asks 落盘
 │   └── config.mjs           路径与环境解析（ZCODE_CJS 自动探测）
 ├── mcp/
-│   └── zcode-mcp.mjs        A 端 MCP 服务器（16 工具，stdio + Streamable HTTP）
+│   └── zcode-mcp.mjs        A 端 MCP 服务器（23 工具，stdio + Streamable HTTP）
 ├── zcode-plugin/            安装进 ZCode 的插件（B 端）
 │   ├── .zcode-plugin/plugin.json
 │   ├── mcp/bridge-server.mjs
@@ -66,7 +66,7 @@ zcode-collab/
 
 | # | 工具 | 能力 | 网关端点 |
 |---|---|---|---|
-| 1 | `zcode_task` | 下发任务（cwd / lane / mode / resume / attach / target / workflowMode / commit / timeout / wait） | `POST /tasks` |
+| 1 | `zcode_task` | 下发任务（cwd / lane / mode / resume / attach / target / workflowMode / commit / timeout / wait；`freshSession` / `noDigest` / `refreshDigest`；`parentTaskId` / `agent` / `maxDepth` / `tokenBudget` / `idempotencyKey` / `resultJson`） | `POST /tasks` |
 | 2 | `zcode_task_status` | 任务详情（状态、sessionId、response、usage、error、commit） | `GET /tasks/:id` |
 | 3 | `zcode_task_list` | 任务列表（按 status / lane 过滤） | `GET /tasks` |
 | 4 | `zcode_task_cancel` | 取消排队/运行中任务（默认级联取消子任务） | `POST /tasks/:id/cancel` |
@@ -141,7 +141,7 @@ node scripts/install-zcode-plugin.mjs
 #   zcode plugins enable  zcode-collab@zcode-collab-local
 ```
 
-装好后重启 ZCode；会话里出现 `mcp__zcode-bridge__*` 8 个工具，`/zcode-collab` 斜杠命令可用，5 个钩子开始向网关上报事件。
+装好后重启 ZCode；会话里出现 `mcp__zcode-bridge__*` 12 个工具，`/zcode-collab` 斜杠命令可用，5 个钩子开始向网关上报事件。
 
 ### 3. 接入 A 端（MCP）
 
@@ -183,7 +183,7 @@ cloudflared tunnel --url http://127.0.0.1:4800
 
 ```bash
 node scripts/smoke-test.mjs
-# 20/20 checks passed（gateway / fs / exec / asks / inbox / peers / events / MCP / task 状态机）
+# 35/35 checks passed（gateway / fs / exec / asks / inbox / peers / events / MCP / task 状态机 / 任务树 / 级联取消）
 ```
 
 ## 用法
@@ -263,6 +263,62 @@ headless `zcode -p` 没有权限客户端：任何触发 `ask` 的权限请求�
 
 注意：GUI 任务列表是桌面端内存缓存，登记后需要切换工作区或重启 ZCode 桌面端才能看到；`session/list`（`zcode_session list`）则始终能看到这些会话。
 
+## 上下文窗口（统一读 ZCode 配置）
+
+网关不再假定 200k：`gateway/context-window.mjs` 按优先级解析当前模型的真实窗口，供复用阈值、预算和状态展示使用。
+
+| 优先级 | 来源 | 说明 |
+|---|---|---|
+| 1 | `ZCODE_BRIDGE_CONTEXT_WINDOW` | 手动覆盖（例如 `1000000`） |
+| 2 | `~/.zcode/v2/provider_config.json` → `config.modelConfigRules.providerModelRules[].config.properties.contextWindow` | ZCode 自己声明的窗口，按当前 `providerId/modelId` 精确匹配 |
+| 3 | `~/.zcode/v2/config.json` → `provider[<id>].models[<model>].limit.context` | 备用声明位置 |
+| 4 | 200000 | 都未声明时的兜底 |
+
+当前模型取自 `~/.zcode/cli/config.json` 的 `model.main`（`providerId/modelId`）。本机结果：
+
+```json
+{"window":1000000,"source":"provider_config.providerModelRules","providerId":"new-provider-2","modelId":"deepseek-v4.1-flash-1214","providerName":"ginka"}
+```
+
+- 每个新任务都带 `contextWindowInfo: {window, source, provider, model}`，`reuseDecision` 与阈值判定都用这个窗口；
+- 本机已给 `new-provider-2` 的 `deepseek-v4.1-flash-1214` 补上 `contextWindow: 1000000`（`glm-5.3` / `glm-5.3-flash` 为 200000），备份在 `~/.zcode/v2/provider_config.json.bak-ctxwin-*`；
+- 改完 provider 声明后需要重启 ZCode 桌面端让 provider 注册表重新加载；
+- 会话写满后由 ZCode 自己压缩（`shouldCompact` / `autoCompactThresholdTokens`），网关不重复实现压缩，只按占用比例决定是否换新会话。
+
+## 会话复用（省 token）
+
+默认把同类任务续在原会话上，避免每次新开会话导致 subagent 重读整个工作区。决策在 `gateway/worker.mjs` 的 `decideSessionReuse()`（纯函数，可单测：`node scripts/test-reuse.mjs`，21 项）。
+
+按 `cwd` + `agent` + 实际 `mode` 聚合历史任务，同一 `sessionId` 视为同一个工作上下文，取最近完成的一个：
+
+| 情况 | `reuseDecision` | 结果 |
+|---|---|---|
+| 有可复用会话 | `reuse` | `resume` 该会话，跳过项目画像注入 |
+| 首次 / 无历史 | `fresh` | 新会话 + 注入项目画像 |
+| `freshSession:true` | `fresh(requested)` | 强制新会话 |
+| `raw`（如 `zcode_review`） | `fresh(raw)` | 新会话（审查需要干净上下文） |
+| 子任务（带 `parentTaskId`） | `fresh(child)` | 新会话（父子同会话会互相污染） |
+| 会话空闲 ≥ `ZCODE_BRIDGE_REUSE_MAX_AGE`（默认 6h） | `fresh(stale)` | 新会话 |
+| 会话已用次数 > `ZCODE_BRIDGE_REUSE_MAX_TIMES`（默认 8） | `fresh(count)` | 新会话 |
+| 上下文占用 ≥ `ZCODE_BRIDGE_REUSE_MAX_CONTEXT_PCT`（默认 70%，按真实窗口算） | `fresh(context)` | 新会话 |
+| 同会话多次且上次失败 | `fresh(last-failed)` | 新会话 |
+| `ZCODE_BRIDGE_REUSE_SESSION=0` | `fresh(disabled)` | 关闭复用 |
+
+- 任务字段：`reuseDecision`、`resume`、`autoResume:{fromTaskId, idleSec, contextPct, tasksInSession}`、`contextWindowInfo`；
+- 事件：`task.session_reuse_planned` / `task.session_fresh_planned`（带 `reason`、`limitPct`、`window`、`windowSource`）/ `task.session_reused`；
+- 阈值判定用未取整比例（`usageRatioPct`），避免 69.9% 被四舍五入成 70% 误触发；
+- 关闭复用：`ZCODE_BRIDGE_REUSE_SESSION=0`；显式 `resume` 仍优先。
+
+## 项目画像与交接（新会话不重读工作区）
+
+新会话（`fresh*`）自动注入一段紧凑画像，来自 `gateway/digest.mjs`，缓存于 `~/.zcode-collab/digests/<sha1(cwd)>.json`：
+
+- 内容：路径、技术栈探测、git 分支/HEAD/未提交改动/最近提交、深度≤3 目录树（跳过 node_modules/.git/build/dist 等）、最近 3 条交接摘要；
+- 失效：git HEAD 变化或 TTL（`ZCODE_BRIDGE_DIGEST_TTL`，默认 900s）过期自动重建；
+- 任务结束写入交接摘要（标题、状态、改动文件、结论、会话），供下一个新会话直接接手；
+- `zcode_task` 支持 `noDigest:true` 跳过、`refreshDigest:true` 强制重建；
+- 关闭：`ZCODE_BRIDGE_DIGEST=0`。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -295,13 +351,22 @@ headless `zcode -p` 没有权限客户端：任何触发 `ask` 的权限请求�
 | `ZCODE_BRIDGE_GUI_PROJECT` | `1` | `0` 关闭「自动为任务工作区创建 GUI 项目」 |
 | `ZCODE_TASKS_INDEX` | `~/.zcode/v2/tasks-index.sqlite` | Desktop 任务索引路径 |
 | `ZCODE_SESSION_DB` | `~/.zcode/cli/db/db.sqlite` | 会话库路径（超时任务反查 sessionId） |
+| `ZCODE_BRIDGE_CONTEXT_WINDOW` | 自动解析 | 覆盖上下文窗口（token 数），优先级最高 |
+| `ZCODE_BRIDGE_REUSE_SESSION` | `1` | `0` 关闭「同类任务默认续在原会话」 |
+| `ZCODE_BRIDGE_REUSE_MAX_AGE` | `21600` | 会话可复用最长空闲（秒，默认 6h） |
+| `ZCODE_BRIDGE_REUSE_MAX_TIMES` | `8` | 单会话最多被复用次数（超出新开） |
+| `ZCODE_BRIDGE_REUSE_MAX_CONTEXT_PCT` | `70` | 会话上下文占用达到该百分比后新开（按真实窗口） |
+| `ZCODE_BRIDGE_DIGEST` | `1` | `0` 关闭项目画像 / 交接注入 |
+| `ZCODE_BRIDGE_DIGEST_TTL` | `900` | 画像缓存有效期（秒） |
+| `ZCODE_BRIDGE_DIGEST_MAX` | `2500` | 画像最大字符数 |
+| `ZCODE_BRIDGE_HANDOFF_COUNT` | `3` | 注入的交接摘要条数 |
 
 ## 与 dsh-collab 的对应关系
 
 | dsh-collab | zcode-collab |
 |---|---|
 | `harness/dsh-bridge.mjs`（宿主组合网关插件） | `gateway/zcode-bridge.mjs`（独立守护进程，零依赖 HTTP+SSE） |
-| `mcp/dsh-mcp.mjs`（5 工具，stdio + HTTP） | `mcp/zcode-mcp.mjs`（16 工具，stdio + Streamable HTTP） |
+| `mcp/dsh-mcp.mjs`（5 工具，stdio + HTTP） | `mcp/zcode-mcp.mjs`（23 工具，stdio + Streamable HTTP） |
 | `codex-plugin/`（skill 形式） | `lead-plugin/`（skill + CLI 脚本） |
 | `dsh_task` / `dsh_review` / `dsh_read_file` | `zcode_task` / `zcode_review` / `zcode_read_file` + 16 个扩展工具 |
 | 子 agent 会话（dsh 宿主内） | `zcode -p --json` 无头会话（可选 `zcode app-server` 会话操作） |

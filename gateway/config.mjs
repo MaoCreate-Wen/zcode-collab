@@ -41,7 +41,7 @@ export function findZcodeCjs() {
 const home = process.env.ZCODE_BRIDGE_HOME || path.join(os.homedir(), '.zcode-collab');
 
 export const config = {
-  version: '0.3.0',
+  version: '0.3.1',
   host: process.env.ZCODE_BRIDGE_HOST || '127.0.0.1',
   port: Number(process.env.ZCODE_BRIDGE_PORT || 3081),
   home,
@@ -53,6 +53,14 @@ export const config = {
   idleTimeoutSec: Number(process.env.ZCODE_BRIDGE_IDLE_TIMEOUT || 600),
   minIdleTimeoutSec: Number(process.env.ZCODE_BRIDGE_MIN_IDLE_TIMEOUT || 300),
   maxConcurrency: Number(process.env.ZCODE_BRIDGE_CONCURRENCY || 3),
+  digest: process.env.ZCODE_BRIDGE_DIGEST !== '0',
+  digestTtlMs: Number(process.env.ZCODE_BRIDGE_DIGEST_TTL || 900) * 1000,
+  digestMaxChars: Number(process.env.ZCODE_BRIDGE_DIGEST_MAX || 2500),
+  handoffCount: Number(process.env.ZCODE_BRIDGE_HANDOFF_COUNT || 3),
+  reuseSession: process.env.ZCODE_BRIDGE_REUSE_SESSION !== '0',
+  reuseMaxAgeMs: Number(process.env.ZCODE_BRIDGE_REUSE_MAX_AGE || 21600) * 1000,
+  reuseMaxTimes: Number(process.env.ZCODE_BRIDGE_REUSE_MAX_TIMES || 8),
+  reuseMaxContextPct: Number(process.env.ZCODE_BRIDGE_REUSE_MAX_CONTEXT_PCT || 70),
   maxDepth: Number(process.env.ZCODE_BRIDGE_MAX_DEPTH || 3),
   maxChildren: Number(process.env.ZCODE_BRIDGE_MAX_CHILDREN || 8),
   fullAccess: process.env.ZCODE_BRIDGE_FULL_ACCESS !== '0',

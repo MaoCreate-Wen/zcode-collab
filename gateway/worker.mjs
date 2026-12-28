@@ -6,6 +6,8 @@ import { config } from './config.mjs';
 import { execCommand } from './exec.mjs';
 import { registerTaskInIndex, findLatestSessionInDir, sessionActivity, sessionLogActivity, readSessionParts } from './task-index.mjs';
 import { findAgent } from './agents.mjs';
+import { getDigest, recordHandoff } from './digest.mjs';
+import { resolveContextWindow, usagePct, usageRatioPct } from './context-window.mjs';
 
 const laneChains = new Map();
 const running = new Map(); // taskId -> { child }
@@ -46,6 +48,7 @@ task_id: ${task.id}
 - 反向委派给 Lead：调用 zcode_bridge_delegate
 - 需要子任务：调用 zcode_bridge_spawn（返回 childTaskId）→ zcode_bridge_wait_child 等结果；zcode_bridge_children 查看子任务；zcode_bridge_message 给子任务/父任务发消息
 - 最终结果直接作为回答返回即可。
+- 项目画像/交接摘要在本消息末尾；除非确需改动某文件，不要重新遍历或通读整个工作区。
 ---
 `;
 
@@ -59,7 +62,8 @@ function buildPrompt(task) {
   if (task.resultJson) {
     body += '\n\n---\n最终回答只输出一个 JSON 对象（不要加代码围栏），包含结论与改动清单等字段。';
   }
-  return `${head}${body}`;
+  const ctx = [task.digestText, task.handoffText].filter(Boolean).join('\n\n');
+  return `${head}${body}${ctx ? `\n\n---\n${ctx}` : ''}`;
 }
 
 export function buildZcodeArgs(task) {
@@ -148,6 +152,75 @@ async function collectPartial(cwd, sessionId, sinceTs = 0) {
   return { changedFiles: files, git: r.code === 0, lastText, textParts };
 }
 
+/**
+ * 会话亲和决策（纯函数，便于单测）。
+ * 默认复用；只有命中跳过条件才新开会话。
+ * @returns {{allowReuse:boolean, autoResume:string|null, autoResumeReason:object|null, reuseDecision:string}}
+ */
+export function decideSessionReuse(tasks, opts) {
+  const {
+    cwd, agent, mode, freshSession, raw, resume, isChild,
+    window: win, maxAgeMs, maxTimes, maxContextPct, reuseEnabled, now,
+  } = opts;
+  const allowReuse = Boolean(reuseEnabled) && !resume && !raw && !isChild && !freshSession;
+  if (!allowReuse) {
+    let reason = 'fresh';
+    if (freshSession) reason = 'fresh(requested)';
+    else if (isChild) reason = 'fresh(child)';
+    else if (raw) reason = 'fresh(raw)';
+    else if (!reuseEnabled) reason = 'fresh(disabled)';
+    return { allowReuse, autoResume: null, autoResumeReason: null, reuseDecision: reason };
+  }
+
+  // 会话级聚合：同一 sessionId 视为同一个"工作上下文"
+  const bySession = new Map();
+  for (const t of Object.values(tasks || {})) {
+    if (!t.sessionId || t.cwd !== cwd) continue;
+    if ((t.agent || null) !== (agent || null)) continue;
+    if (t.mode !== mode) continue;
+    if (!['succeeded', 'failed', 'timeout'].includes(t.status)) continue;
+    const prev = bySession.get(t.sessionId);
+    const at = t.finishedAt || 0;
+    if (!prev) {
+      bySession.set(t.sessionId, {
+        sessionId: t.sessionId, lastAt: at, lastTaskId: t.id, taskCount: 1,
+        lastRatio: usageRatioPct(t, win), lastPct: usagePct(t, win), lastStatus: t.status,
+      });
+    } else {
+      prev.taskCount += 1;
+      if (at >= prev.lastAt) {
+        prev.lastAt = at;
+        prev.lastTaskId = t.id;
+        prev.lastRatio = usageRatioPct(t, win);
+        prev.lastPct = usagePct(t, win);
+        prev.lastStatus = t.status;
+      }
+    }
+  }
+
+  let skip = null;
+  const candidates = [...bySession.values()].sort((a, b) => b.lastAt - a.lastAt);
+  for (const c of candidates) {
+    const idleMs = now - c.lastAt;
+    if (idleMs >= maxAgeMs) { skip = 'fresh(stale)'; continue; }
+    if (c.taskCount > maxTimes) { skip = 'fresh(count)'; continue; }
+    if (c.lastRatio !== null && c.lastRatio >= maxContextPct) { skip = 'fresh(context)'; continue; }
+    if (c.lastStatus === 'failed' && c.taskCount > 1) { skip = 'fresh(last-failed)'; continue; }
+    return {
+      allowReuse,
+      autoResume: c.sessionId,
+      autoResumeReason: {
+        fromTaskId: c.lastTaskId,
+        idleSec: Math.round(idleMs / 1000),
+        contextPct: c.lastPct,
+        tasksInSession: c.taskCount,
+      },
+      reuseDecision: 'reuse',
+    };
+  }
+  return { allowReuse, autoResume: null, autoResumeReason: null, reuseDecision: skip || 'fresh' };
+}
+
 /** headless 没有权限客户端（ask 一律被 DenyPermissionBroker 拒），非 plan 任务统一以 yolo 全权限执行 */
 export function resolveEffectiveMode(requested) {
   const req = requested || config.defaultMode;
@@ -155,8 +228,8 @@ export function resolveEffectiveMode(requested) {
   return req === 'plan' ? 'plan' : 'yolo';
 }
 
-export function startTask(store, spec) {
-  ensureDir(spec.cwd || config.workspace);
+export async function startTask(store, spec) {
+  const cwd = ensureDir(spec.cwd || config.workspace);
   const id = store.newId('task');
   const maxDuration = Number(spec.timeoutSec || config.defaultTimeoutSec);
   const requestedMode = spec.mode || config.defaultMode;
@@ -172,6 +245,65 @@ export function startTask(store, spec) {
     agentDef = findAgent(spec.agent);
     if (!agentDef) throw new Error(`agent not found: ${spec.agent}`);
   }
+
+  // ---- 会话亲和（session affinity）：同类任务默认续在原会话，只有必要时才新开 ----
+  // 关闭条件（任一命中才新开会话）：
+  //   a) 显式 spec.resume / spec.freshSession
+  //   b) raw 任务（review 等需要干净上下文）
+  //   c) 子任务（父子同会话会互相污染）
+  //   d) 该会话上下文占用 ≥ 阈值（真实窗口来自 ZCode 配置）
+  //   e) 会话空闲太久 / 复用次数到顶 / 上次是失败且未成功过
+  const winInfo = resolveContextWindow();
+  const ctxLimitPct = config.reuseMaxContextPct;
+  const decision = decideSessionReuse(store.tasks, {
+    cwd,
+    agent: agentDef ? agentDef.name : null,
+    mode: resolveEffectiveMode(requestedMode),
+    freshSession: Boolean(spec.freshSession),
+    raw: Boolean(spec.raw),
+    resume: spec.resume || null,
+    isChild: Boolean(parent),
+    window: winInfo.window,
+    maxAgeMs: config.reuseMaxAgeMs,
+    maxTimes: config.reuseMaxTimes,
+    maxContextPct: ctxLimitPct,
+    reuseEnabled: config.reuseSession,
+    now: Date.now(),
+  });
+  const autoResume = decision.autoResume;
+  const autoResumeReason = decision.autoResumeReason;
+  const reuseDecision = decision.reuseDecision;
+  const allowReuse = decision.allowReuse;
+
+  if (autoResume) {
+    store.addEvent('task.session_reuse_planned', {
+      taskId: id, sessionId: autoResume, fromTaskId: autoResumeReason.fromTaskId,
+      contextPct: autoResumeReason.contextPct, limitPct: ctxLimitPct,
+      tasksInSession: autoResumeReason.tasksInSession, window: winInfo.window, windowSource: winInfo.source,
+    });
+  } else {
+    store.addEvent('task.session_fresh_planned', {
+      taskId: id, reason: reuseDecision, limitPct: ctxLimitPct,
+      window: winInfo.window, windowSource: winInfo.source, provider: winInfo.providerName, model: winInfo.modelId,
+    });
+  }
+  const resumeSession = spec.resume || autoResume;
+
+  // ---- 项目画像 / 交接摘要：新会话直接拿到，不必重读工作区 ----
+  let digestText = null;
+  let handoffText = null;
+  let digestInfo = null;
+  if (config.digest && !spec.raw && !spec.noDigest && !resumeSession) {
+    try {
+      const d = await getDigest(cwd, { refresh: Boolean(spec.refreshDigest) });
+      if (d) {
+        digestText = d.text;
+        handoffText = d.handoff || null;
+        digestInfo = { hash: d.hash, cached: d.cached, ageSec: d.ageSec, gitHead: d.gitHead };
+      }
+    } catch { /* 画像失败不影响任务 */ }
+  }
+
   const task = store.createTask({
     id,
     prompt: spec.prompt,
@@ -187,7 +319,14 @@ export function startTask(store, spec) {
     tokenBudget: spec.tokenBudget ?? null,
     idempotencyKey: spec.idempotencyKey || null,
     resultJson: Boolean(spec.resultJson),
-    resume: spec.resume || null,
+    resume: resumeSession,
+    autoResume: autoResume ? autoResumeReason : null,
+    reuseDecision,
+    contextWindowInfo: { window: winInfo.window, source: winInfo.source, provider: winInfo.providerName, model: winInfo.modelId },
+    digestInfo,
+    digestText,
+    handoffText,
+    reuseTimes: 0,
     attach: spec.attach || [],
     target: spec.target || null,
     workflowMode: spec.workflowMode || null,
@@ -200,7 +339,13 @@ export function startTask(store, spec) {
     autoExtends: 0,
     kind: spec.kind || 'task',
   });
-  store.addEvent('task.created', { taskId: task.id, lane: task.lane, cwd: task.cwd, kind: task.kind });
+  if (autoResume && autoResumeReason?.fromTaskId) {
+    store.addEvent('task.session_reused', {
+      taskId: task.id, sessionId: autoResume, fromTaskId: autoResumeReason.fromTaskId,
+      idleSec: autoResumeReason.idleSec, contextPct: autoResumeReason.contextPct,
+    });
+  }
+  store.addEvent('task.created', { taskId: task.id, lane: task.lane, cwd: task.cwd, kind: task.kind, digest: digestInfo ? digestInfo.hash : null });
   const done = runTask(store, task);
   return { task, done };
 }
@@ -364,6 +509,7 @@ async function runTask(store, task) {
         const timed = store.getTask(task.id);
         const guiIndex = registerTaskInIndex(timed);
         store.updateTask(task.id, { guiIndex });
+        try { recordHandoff(task.cwd, timed); } catch { /* ignore */ }
         store.addEvent('task.failed', { taskId: task.id, reason: result.killReason, durationMs, sessionId, resumable: Boolean(sessionId) });
         return store.getTask(task.id);
       }
@@ -403,6 +549,7 @@ async function runTask(store, task) {
         const guiIndex = registerTaskInIndex(finished);
         store.updateTask(task.id, { guiIndex });
         if (guiIndex.ok) store.addEvent('task.indexed', { taskId: task.id, sessionId: parsed.sessionId, title: guiIndex.title });
+        try { recordHandoff(task.cwd, finished); } catch { /* ignore */ }
         return store.getTask(task.id);
       }
 

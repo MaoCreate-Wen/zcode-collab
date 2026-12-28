@@ -1,6 +1,6 @@
 {
   "name": "zcode-collab",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "private": true,
   "description": "ZCode × 任意 MCP Lead 的双向协作桥：gateway + MCP server + ZCode 插件（B 端工具 / hooks / skill / command / agent）",
@@ -14,6 +14,7 @@
     "mcp": "node mcp/zcode-mcp.mjs",
     "mcp:http": "node mcp/zcode-mcp.mjs --http 127.0.0.1:4800",
     "smoke": "node scripts/smoke-test.mjs",
+    "test:reuse": "node scripts/test-reuse.mjs",
     "install:plugin": "node scripts/install-zcode-plugin.mjs"
   },
   "engines": {

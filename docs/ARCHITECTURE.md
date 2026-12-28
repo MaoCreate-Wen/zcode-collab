@@ -7,7 +7,7 @@
 - **A→B**：派发任务、给上下文、续跑会话、读写共享工作区、执行命令、管理 ZCode 会话、调用 ZCode 的 skill / 斜杠命令 / MCP 工具。
 - **B→A**：ZCode 会话能主动汇报进度、阻塞式提问、把子任务反向委派回 Lead，并由 5 个钩子自动上报生命周期事件。
 - **独立审查**：审查与实现不在同一会话，读真实文件、真跑构建/测试。
-- **双端对称**：两端都有 MCP 工具面（A 端 19 / B 端 8），任意一端都能发起通信。
+- **双端对称**：两端都有 MCP 工具面（A 端 23 / B 端 12），任意一端都能发起通信。
 
 ## 2. 进程与组件
 
@@ -31,7 +31,7 @@
                                    ▼
            ┌──────────────────────────────────────────────────────────┐
            │ ZCode 无头会话（zcode -p --json）  /  ZCode app-server    │
-           │   └─ zcode-plugin：B 端 8 工具 + 5 hooks + skill/command  │
+           │   └─ zcode-plugin：B 端 12 工具 + 5 hooks + skill/command │
            └──────────────────────────────────────────────────────────┘
 ```
 
@@ -165,3 +165,23 @@ loop:
 - lane 策略：显式 lane > 子任务独立 lane（`child:<parentId>`，避免父子同 lane 死锁）> 只读任务 `cwd#ro`（可并行）> 写任务 `cwd`（串行）；
 - 原生 subagent：`GET /tasks/:id/subagents` 读 session 库 `parent_id + task_type=subagent_child`；hook 事件遇到 subagent 会话自动标注 `isSubagent/parentSessionId`；
 - 取消默认级联；并发默认 3；超预算结果保留并标 `budgetExceeded`。
+
+## 9. 上下文窗口与会话复用（v0.3.1）
+
+### 9.1 统一读取真实上下文窗口
+
+`gateway/context-window.mjs` 解析当前模型窗口，优先级：`ZCODE_BRIDGE_CONTEXT_WINDOW` → `provider_config.json` 的 `providerModelRules[].config.properties.contextWindow` → `v2/config.json` 的 `provider[].models[].limit.context` → 200000。每个任务记录 `contextWindowInfo:{window,source,provider,model}`；`usagePct/usageRatioPct/windowBudget` 都以该窗口计算，不再用任务自带的 200k 记录。会话写满由 ZCode 原生压缩处理，网关只按占用比例决定是否换新会话。
+
+### 9.2 会话亲和（默认复用）
+
+`decideSessionReuse(tasks, opts)` 是纯函数（`node scripts/test-reuse.mjs` 21 项单测）：
+
+- 按 `cwd + agent + 实际 mode` 聚合已完成任务，按 `sessionId` 合并，取最近完成的会话；
+- 默认 `reuse`；只有 `freshSession / raw / 子任务 / 空闲超龄 / 次数超限 / 占用超阈值 / 上次失败 / 复用被关闭` 才新开会话；
+- 阈值用未取整比例判定，避免四舍五入边界误判；
+- 新会话（`fresh*`）注入 `digest.mjs` 生成的项目画像与最近交接摘要，复用会话则跳过画像（`digestInfo=null`）；
+- 事件 `task.session_reuse_planned` / `task.session_fresh_planned` / `task.session_reused` 记录判定依据。
+
+### 9.3 项目画像 / 交接
+
+`gateway/digest.mjs` 缓存于 `~/.zcode-collab/digests/<sha1(cwd)>.json`，内容为路径、技术栈、git 状态与最近提交、深度≤3 目录树、最近交接摘要；git HEAD 变化或 TTL 过期自动重建；任务结束写交接摘要。
