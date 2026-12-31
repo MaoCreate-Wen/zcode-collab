@@ -41,7 +41,7 @@ export function findZcodeCjs() {
 const home = process.env.ZCODE_BRIDGE_HOME || path.join(os.homedir(), '.zcode-collab');
 
 export const config = {
-  version: '0.3.1',
+  version: '0.3.2',
   host: process.env.ZCODE_BRIDGE_HOST || '127.0.0.1',
   port: Number(process.env.ZCODE_BRIDGE_PORT || 3081),
   home,

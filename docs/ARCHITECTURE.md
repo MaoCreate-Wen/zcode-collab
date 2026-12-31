@@ -7,7 +7,7 @@
 - **A→B**：派发任务、给上下文、续跑会话、读写共享工作区、执行命令、管理 ZCode 会话、调用 ZCode 的 skill / 斜杠命令 / MCP 工具。
 - **B→A**：ZCode 会话能主动汇报进度、阻塞式提问、把子任务反向委派回 Lead，并由 5 个钩子自动上报生命周期事件。
 - **独立审查**：审查与实现不在同一会话，读真实文件、真跑构建/测试。
-- **双端对称**：两端都有 MCP 工具面（A 端 23 / B 端 12），任意一端都能发起通信。
+- **双端对称**：两端都有 MCP 工具面（A 端 24 / B 端 12），任意一端都能发起通信。
 
 ## 2. 进程与组件
 
@@ -185,3 +185,15 @@ loop:
 ### 9.3 项目画像 / 交接
 
 `gateway/digest.mjs` 缓存于 `~/.zcode-collab/digests/<sha1(cwd)>.json`，内容为路径、技术栈、git 状态与最近提交、深度≤3 目录树、最近交接摘要；git HEAD 变化或 TTL 过期自动重建；任务结束写交接摘要。
+
+
+## 10. 网关主动拉起（v0.3.2）
+
+网关是独立进程，可能在机器重启、手动关闭或崩溃后缺失。A 端 MCP 提供主动拉起能力：
+
+- `gateway/launcher.mjs`：`gatewayStatus()` / `ensureGateway()` / `stopGateway()` / `restartGateway()`；`~/.zcode-collab/gateway.lock` 原子文件锁保证并发只拉起一个进程；`~/.zcode-collab/gateway.pid` 记录 pid/host/port/version，退出自动清理；
+- 显式工具 `zcode_gateway {action:"status|start|stop|restart", waitMs}`；
+- 隐式自动拉起：MCP 的 `gw()` 捕获连接类错误（`ECONNREFUSED` / `fetch failed` / socket hang up）且网关为 loopback 时，调用 `ensureGateway()` 后再重试原请求一次；
+- 网关新增 `POST /gateway/stop` 优雅退出路由（先响应再 `process.exit(0)`），`stop` 在超时后再按 pid 终止进程树；
+- 远端地址（非 loopback）只查询不 spawn，避免误拉本地进程；
+- 关闭：`ZCODE_BRIDGE_AUTOSTART=0`。

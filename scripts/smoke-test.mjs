@@ -124,7 +124,7 @@ try {
 
     // ---------- 8. MCP stdio ----------
     const mcp = spawn(process.execPath, [path.join(ROOT, 'mcp', 'zcode-mcp.mjs')], {
-      env: { ...process.env, ZCODE_BRIDGE_URL: `http://127.0.0.1:${PORT}` },
+      env: { ...process.env, ZCODE_BRIDGE_URL: `http://127.0.0.1:${PORT}`, ZCODE_BRIDGE_HOME: HOME, ZCODE_BRIDGE_WORKSPACE: path.join(HOME, 'workspace') },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -148,13 +148,28 @@ try {
     check('mcp initialize', init.result?.serverInfo?.name === 'zcode-collab', JSON.stringify(init.result?.serverInfo));
     mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
     const list = await mcpReq('tools/list', {});
-    check('mcp tools/list (23 tools)', list.result?.tools?.length === 23, `count=${list.result?.tools?.length}`);
+    check('mcp tools/list (24 tools)', list.result?.tools?.length === 24, `count=${list.result?.tools?.length}`);
     const st = await mcpReq('tools/call', { name: 'zcode_status', arguments: {} });
     const stBody = JSON.parse(st.result?.content?.[0]?.text || '{}');
-    check('mcp zcode_status', stBody.ok === true && stBody.version === '0.3.1');
+    check('mcp zcode_status', stBody.ok === true && stBody.version === '0.3.2');
     const rd = await mcpReq('tools/call', { name: 'zcode_read_file', arguments: { path: 'hello.txt', limit: 1 } });
     const rdBody = JSON.parse(rd.result?.content?.[0]?.text || '{}');
     check('mcp zcode_read_file', rdBody.ok === true && rdBody.content === 'line1', rdBody.content);
+    // ---------- 8b. 网关主动拉起：zcode_gateway + 掉线自动拉起重试 ----------
+    const gws = await mcpReq('tools/call', { name: 'zcode_gateway', arguments: { action: 'status' } });
+    const gwsBody = JSON.parse(gws.result?.content?.[0]?.text || '{}');
+    check('mcp zcode_gateway status', gwsBody.ok === true && gwsBody.up === true, JSON.stringify({ up: gwsBody.up, loopback: gwsBody.loopback }));
+    const gwStop = await mcpReq('tools/call', { name: 'zcode_gateway', arguments: { action: 'stop', waitMs: 8000 } }, 20000);
+    const gwStopBody = JSON.parse(gwStop.result?.content?.[0]?.text || '{}');
+    check('mcp zcode_gateway stop', gwStopBody.ok === true && gwStopBody.stopped === true, JSON.stringify({ stopped: gwStopBody.stopped }));
+    const downProbe = await fetch(`${BASE}/status`).then(() => false).catch(() => true);
+    check('gateway is down after stop', downProbe === true);
+    const autoStart = await mcpReq('tools/call', { name: 'zcode_status', arguments: {} }, 30000);
+    const autoStartBody = JSON.parse(autoStart.result?.content?.[0]?.text || '{}');
+    check('mcp auto-starts gateway on next call', autoStartBody.ok === true && Boolean(autoStartBody.version), JSON.stringify({ v: autoStartBody.version, pid: autoStartBody.pid }));
+    const gwStatus2 = await mcpReq('tools/call', { name: 'zcode_gateway', arguments: { action: 'status' } });
+    const gwStatus2Body = JSON.parse(gwStatus2.result?.content?.[0]?.text || '{}');
+    check('gateway up after auto-start', gwStatus2Body.ok === true && gwStatus2Body.up === true, JSON.stringify({ up: gwStatus2Body.up, pid: gwStatus2Body.pid }));
     mcp.kill();
 
     // ---------- 9. task lifecycle（无推理也能走完状态机） ----------
@@ -234,6 +249,14 @@ try {
     check('cascade cancel cancels child', parT.status === 'cancelled' && chT.status === 'cancelled', `${parT.status}/${chT.status}`);
   }
 } finally {
+  try {
+    await fetch(`${BASE}/gateway/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    for (let i = 0; i < 20; i += 1) {
+      const alive = await fetch(`${BASE}/status`).then((r) => r.ok).catch(() => false);
+      if (!alive) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  } catch { /* ignore */ }
   gateway.kill();
   try { fs.rmSync(HOME, { recursive: true, force: true }); } catch { /* ignore */ }
 }

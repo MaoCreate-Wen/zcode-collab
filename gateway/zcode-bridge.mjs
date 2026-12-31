@@ -217,6 +217,12 @@ async function handle(req, res) {
     return undefined;
   }
 
+  if (p === `${API}/gateway/stop` && method === 'POST') {
+    json(res, 200, { ok: true, stopping: true, pid: process.pid });
+    setTimeout(() => shutdown('gateway/stop'), 120);
+    return undefined;
+  }
+
   if (p === `${API}/status` && method === 'GET') {
     const tasks = Object.values(store.tasks);
     const count = (s) => tasks.filter((t) => t.status === s).length;
@@ -663,6 +669,37 @@ export function createGateway() {
   return server;
 }
 
+const PID_FILE = path.join(config.home, 'gateway.pid');
+const ROOT_POINTER = path.join(config.home, 'zcode-collab-root.txt');
+
+function writePidFile() {
+  try {
+    fs.mkdirSync(config.home, { recursive: true });
+    fs.writeFileSync(PID_FILE, JSON.stringify({
+      pid: process.pid,
+      host: config.host,
+      port: config.port,
+      startedAt: Date.now(),
+      version: config.version,
+    }, null, 2), 'utf8');
+    // 记录项目根目录：供外部（如启动脚本、其它客户端）找到 gateway/zcode-bridge.mjs
+    fs.writeFileSync(ROOT_POINTER, path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..'), 'utf8');
+  } catch { /* pid 文件失败不影响服务 */ }
+}
+
+function removePidFile() {
+  try {
+    const cur = JSON.parse(fs.readFileSync(PID_FILE, 'utf8'));
+    if (Number(cur.pid) === process.pid) fs.rmSync(PID_FILE, { force: true });
+  } catch { /* ignore */ }
+}
+
+function shutdown(reason = 'shutdown') {
+  console.log(`[zcode-collab] gateway stopping (${reason})`);
+  removePidFile();
+  process.exit(0);
+}
+
 export function startGateway() {
   if (!config.zcodeCjs) {
     console.error('[zcode-collab] zcode.cjs not found. Set ZCODE_CJS to the absolute path of zcode.cjs.');
@@ -671,11 +708,19 @@ export function startGateway() {
   const recovered = recoverOrphanTasks(store);
   if (recovered) console.log(`[zcode-collab] recovered ${recovered} orphaned task(s) as failed(gateway-restart)`);
   const server = createGateway();
+  server.on('error', (err) => {
+    console.error(`[zcode-collab] gateway listen failed: ${err?.message || err}`);
+    process.exit(1);
+  });
   server.listen(config.port, config.host, () => {
+    writePidFile();
     console.log(`[zcode-collab] gateway listening on http://${config.host}:${config.port}${API}`);
     console.log(`[zcode-collab] workspace: ${config.workspace}`);
     console.log(`[zcode-collab] zcode: ${config.zcodeCjs || '(missing)'}`);
   });
+  process.on('exit', removePidFile);
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
   return server;
 }
 

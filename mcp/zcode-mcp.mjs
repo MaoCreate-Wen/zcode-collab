@@ -5,14 +5,22 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
+import { gatewayStatus, ensureGateway, stopGateway, restartGateway, autoStartEnabled, isLoopbackUrl, normalizeUrl } from '../gateway/launcher.mjs';
 
 const GATEWAY = (process.env.ZCODE_BRIDGE_URL || 'http://127.0.0.1:3081').replace(/\/$/, '');
 const API = '/api/zcode-bridge';
 const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_INFO = { name: 'zcode-collab', version: '0.3.1' };
+const SERVER_INFO = { name: 'zcode-collab', version: '0.3.2' };
 
 // ------------------------------------------------------------------ gateway
-async function gw(method, path, body, timeoutMs = 60000) {
+const isConnectionError = (err) => {
+  const code = err?.cause?.code || err?.code || '';
+  if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EHOSTUNREACH', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)) return true;
+  const msg = String(err?.message || '');
+  return /fetch failed|ECONNREFUSED|socket hang up|Unable to connect/i.test(msg);
+};
+
+async function gwRaw(method, path, body, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -26,11 +34,38 @@ async function gw(method, path, body, timeoutMs = 60000) {
     let data;
     try { data = JSON.parse(text); } catch { data = { ok: res.ok, raw: text }; }
     if (!res.ok || data.ok === false) {
-      throw new Error(data?.error?.message || `gateway ${res.status}: ${text.slice(0, 300)}`);
+      const e = new Error(data?.error?.message || `gateway ${res.status}: ${text.slice(0, 300)}`);
+      e.httpStatus = res.status;
+      throw e;
     }
     return data;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+let lastAutoStart = 0;
+/** 调网关；掉线时（仅 loopback）自动拉起网关后重试一次 */
+async function gw(method, path, body, timeoutMs = 60000) {
+  try {
+    return await gwRaw(method, path, body, timeoutMs);
+  } catch (err) {
+    if (!isConnectionError(err) || !autoStartEnabled() || !isLoopbackUrl(GATEWAY)) throw err;
+    // 防抖：同一秒内并发工具调用只拉起一次
+    const now = Date.now();
+    if (now - lastAutoStart > 800) {
+      lastAutoStart = now;
+      const r = await ensureGateway(GATEWAY, { waitMs: 20000 });
+      if (!r.ok) {
+        const e = new Error(`gateway down and auto-start failed: ${r.error || 'unknown'}`);
+        e.cause = err;
+        throw e;
+      }
+    } else {
+      const r = await ensureGateway(GATEWAY, { waitMs: 20000 });
+      if (!r.ok) throw err;
+    }
+    return gwRaw(method, path, body, timeoutMs);
   }
 }
 
@@ -45,6 +80,19 @@ const qs = (obj) => {
 
 // ------------------------------------------------------------------ tools
 const TOOLS = [
+  {
+    name: 'zcode_gateway',
+    description: '网关进程管理（主动拉起）：status 查看是否在线；start 拉起（关掉网关后用它恢复）；stop 停掉；restart 重启。网关掉线时其它 zcode_* 工具也会自动拉起并重试。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'start', 'stop', 'restart'], description: 'status=查询；start=拉起；stop=停止；restart=重启' },
+        waitMs: { type: 'number', description: '拉起/停止等待上限（毫秒，默认 20000）' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'zcode_status',
     description: '查看 zcode-collab 网关状态：版本、工作区、zcode 可用性、任务计数、已注册 peer、待处理提问。',
@@ -319,6 +367,28 @@ const TOOLS = [
 
 async function callTool(name, a = {}, ctx = {}) {
   switch (name) {
+    case 'zcode_gateway': {
+      const action = a.action || 'status';
+      const waitMs = Math.min(60000, Math.max(1000, Number(a.waitMs || 20000)));
+      if (action === 'status') {
+        const st = await gatewayStatus(GATEWAY);
+        if (st.up) {
+          try { st.status = await gwRaw('GET', '/status', null, 3000); } catch { /* keep */ }
+        }
+        return st;
+      }
+      if (action === 'start') {
+        const r = await ensureGateway(GATEWAY, { waitMs });
+        if (r.ok) {
+          try { r.status.status = await gwRaw('GET', '/status', null, 3000); } catch { /* keep */ }
+        }
+        return r;
+      }
+      if (action === 'stop') return stopGateway(GATEWAY, { waitMs });
+      if (action === 'restart') return restartGateway(GATEWAY, { waitMs });
+      throw new Error(`unknown gateway action: ${action}`);
+    }
+
     case 'zcode_status':
       return gw('GET', '/status');
 

@@ -8,6 +8,7 @@
 | 能力 | MCP 工具 | 关键参数 | 网关端点 | 实现 |
 |---|---|---|---|---|
 | 健康检查 / 能力探测 | `zcode_status` | — | `GET /status` | `zcode-bridge.mjs` |
+| 网关进程管理 | `zcode_gateway` | `action(status|start|stop|restart), waitMs` | 客户端直连 / `POST /gateway/stop` | `launcher.mjs` |
 | 下发任务 | `zcode_task` | `prompt, title, cwd, lane, mode, resume, attach, target, workflowMode, commit, timeoutSec, idleTimeoutSec, wait, waitSec, freshSession, noDigest, refreshDigest, parentTaskId, agent, maxDepth, tokenBudget, idempotencyKey, resultJson` | `POST /tasks` | `worker.mjs` |
 | 查任务 | `zcode_task_status` | `taskId` | `GET /tasks/:id` | `store.mjs` |
 | 列任务 | `zcode_task_list` | `status, lane, limit` | `GET /tasks` | `store.mjs` |

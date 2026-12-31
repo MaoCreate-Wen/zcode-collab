@@ -1,6 +1,6 @@
 {
   "name": "zcode-collab",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "private": true,
   "description": "ZCode × 任意 MCP Lead 的双向协作桥：gateway + MCP server + ZCode 插件（B 端工具 / hooks / skill / command / agent）",

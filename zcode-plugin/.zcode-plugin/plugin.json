@@ -1,6 +1,6 @@
 {
   "name": "zcode-collab",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "ZCode side of the zcode-collab bridge: exposes B-end tools (notify / ask / delegate / inbox / read / write / exec / status) to a ZCode session and forwards lifecycle hooks to the gateway, so an external MCP lead (Codex / ChatGPT / Claude) can dispatch, review and observe ZCode work.",
   "description_i18n": {
     "zh-CN": "zcode-collab 的 ZCode 端：在会话内暴露 B 端工具（notify / ask / delegate / inbox / read / write / exec / status），并把生命周期钩子事件转发到网关，供外部 MCP Lead 派发、审查与观察 ZCode 任务。"

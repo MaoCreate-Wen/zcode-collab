@@ -1,7 +1,7 @@
 # zcode-collab
 
 > ZCode × 任意 MCP Lead（Codex / ChatGPT / Claude / 自研客户端）的**双向**协作桥。
-> 参考 [FuJackGao/dsh-collab](https://github.com/FuJackGao/dsh-collab) 的「Lead 派发 → 执行端写码 → 独立审查 → 回传」拓扑，把执行端从 DeepSeek Harness 换成 **ZCode**，并把两端能力全部打通（A 端 23 个 MCP 工具 + B 端 12 个 MCP 工具 + 5 个钩子 + skill/command/agent + ZCode Protocol 双向 RPC）。
+> 参考 [FuJackGao/dsh-collab](https://github.com/FuJackGao/dsh-collab) 的「Lead 派发 → 执行端写码 → 独立审查 → 回传」拓扑，把执行端从 DeepSeek Harness 换成 **ZCode**，并把两端能力全部打通（A 端 24 个 MCP 工具 + B 端 12 个 MCP 工具 + 5 个钩子 + skill/command/agent + ZCode Protocol 双向 RPC）。
 
 ```
 ┌────────────────────────── A 端（Lead）───────────────────────────┐
@@ -43,7 +43,7 @@ zcode-collab/
 │   ├── store.mjs            tasks/events/peers/inbox/asks 落盘
 │   └── config.mjs           路径与环境解析（ZCODE_CJS 自动探测）
 ├── mcp/
-│   └── zcode-mcp.mjs        A 端 MCP 服务器（23 工具，stdio + Streamable HTTP）
+│   └── zcode-mcp.mjs        A 端 MCP 服务器（24 工具，stdio + Streamable HTTP）
 ├── zcode-plugin/            安装进 ZCode 的插件（B 端）
 │   ├── .zcode-plugin/plugin.json
 │   ├── mcp/bridge-server.mjs
@@ -62,7 +62,7 @@ zcode-collab/
 
 ## 双端能力矩阵
 
-### A 端 → B 端（Lead 可用的 23 个 MCP 工具）
+### A 端 → B 端（Lead 可用的 24 个 MCP 工具）
 
 | # | 工具 | 能力 | 网关端点 |
 |---|---|---|---|
@@ -89,6 +89,7 @@ zcode-collab/
 | 21 | `zcode_task_tree` | 任务树（父子/状态/agent/sessionId/usage/children） | `GET /tasks/tree/:id` |
 | 22 | `zcode_agent` | 列出可用 agent 角色（builtin + 插件 agents/*.md） | `GET /agents` |
 | 23 | `zcode_subagent` | 查看任务会话下的原生 subagent 子会话 | `GET /tasks/:id/subagents` |
+| 24 | `zcode_gateway` | 网关进程管理（主动拉起）：status / start / stop / restart；其它工具在网关掉线时也会自动拉起并重试 | 客户端直连 / `POST /gateway/stop` |
 
 ### B 端 → A 端（ZCode 会话内 12 个 MCP 工具 + 5 个钩子）
 
@@ -183,7 +184,7 @@ cloudflared tunnel --url http://127.0.0.1:4800
 
 ```bash
 node scripts/smoke-test.mjs
-# 35/35 checks passed（gateway / fs / exec / asks / inbox / peers / events / MCP / task 状态机 / 任务树 / 级联取消）
+# 40/40 checks passed（gateway / fs / exec / asks / inbox / peers / events / MCP / 网关主动拉起 / task 状态机 / 任务树 / 级联取消）
 ```
 
 ## 用法
@@ -319,6 +320,39 @@ headless `zcode -p` 没有权限客户端：任何触发 `ask` 的权限请求�
 - `zcode_task` 支持 `noDigest:true` 跳过、`refreshDigest:true` 强制重建；
 - 关闭：`ZCODE_BRIDGE_DIGEST=0`。
 
+## 网关掉线自动拉起（v0.3.2）
+
+网关是独立进程，可能因为重启机器、手动关闭或崩溃而不在。MCP 端提供两种主动拉起方式，不需要人工开终端：
+
+**1）显式工具 `zcode_gateway`**
+
+```json
+{"action":"status"}    // 看网关是否在线（up / version / pid / pidFile / logFile / autoStart）
+{"action":"start"}     // 拉起（已在线则 already:true 直接返回）
+{"action":"stop"}      // 停止（优先 POST /gateway/stop 优雅退出，失败再按 pid 杀进程树）
+{"action":"restart"}   // 重启
+```
+
+**2）任何 `zcode_*` 工具调用时自动拉起**
+
+`gw()` 捕获连接类错误（`ECONNREFUSED` / `fetch failed` / socket hang up 等），在仅 loopback 网关时调用 `ensureGateway()` 拉起 + 等待就绪，然后自动重试原请求一次。所以网关关掉后，下一个 `zcode_status` / `zcode_task` 调用就会把它带起来，实测 0.6s 左右恢复。
+
+实现：`gateway/launcher.mjs`
+
+| 细节 | 做法 |
+|---|---|
+| 探测 | `GET <url>/status`，1.5s 超时，避免慢响应被误判掉线 |
+| 拉起 | detached spawn `node gateway/zcode-bridge.mjs`，stdout/stderr 追加 `~/.zcode-collab/gateway.log` |
+| 单实例 | `~/.zcode-collab/gateway.lock`（`wx` 原子创建 + pid 存活 + 30s 过期）避免多个 MCP 客户端并发重复拉起 |
+| 等待就绪 | 轮询 `/status`，默认 20s 上限（`waitMs` 可调） |
+| 停止 | `POST /gateway/stop` 先优雅退出，超时再 `taskkill /PID /T /F` |
+| 远端保护 | 非 loopback 地址只查状态不 spawn，避免误拉本地进程 |
+| pid 文件 | 网关启动写 `~/.zcode-collab/gateway.pid`（pid/host/port/startedAt/version），退出清理；退出信号 SIGINT/SIGTERM 也会清理 |
+
+已验证：`node scripts/smoke-test.mjs` 40/40（含 `stop` → HTTP 确认掉线 → 下一次 `zcode_status` 自动拉起）；真实环境杀掉 3081 进程后，MCP 调用 0.6s 内恢复，3 个并发调用只拉起 1 个网关进程。
+
+关闭自动拉起：`ZCODE_BRIDGE_AUTOSTART=0`。
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -351,6 +385,7 @@ headless `zcode -p` 没有权限客户端：任何触发 `ask` 的权限请求�
 | `ZCODE_BRIDGE_GUI_PROJECT` | `1` | `0` 关闭「自动为任务工作区创建 GUI 项目」 |
 | `ZCODE_TASKS_INDEX` | `~/.zcode/v2/tasks-index.sqlite` | Desktop 任务索引路径 |
 | `ZCODE_SESSION_DB` | `~/.zcode/cli/db/db.sqlite` | 会话库路径（超时任务反查 sessionId） |
+| `ZCODE_BRIDGE_AUTOSTART` | `1` | `0` 关闭 MCP 端「网关掉线自动拉起 + zcode_gateway start/stop/restart」 |
 | `ZCODE_BRIDGE_CONTEXT_WINDOW` | 自动解析 | 覆盖上下文窗口（token 数），优先级最高 |
 | `ZCODE_BRIDGE_REUSE_SESSION` | `1` | `0` 关闭「同类任务默认续在原会话」 |
 | `ZCODE_BRIDGE_REUSE_MAX_AGE` | `21600` | 会话可复用最长空闲（秒，默认 6h） |
@@ -366,7 +401,7 @@ headless `zcode -p` 没有权限客户端：任何触发 `ask` 的权限请求�
 | dsh-collab | zcode-collab |
 |---|---|
 | `harness/dsh-bridge.mjs`（宿主组合网关插件） | `gateway/zcode-bridge.mjs`（独立守护进程，零依赖 HTTP+SSE） |
-| `mcp/dsh-mcp.mjs`（5 工具，stdio + HTTP） | `mcp/zcode-mcp.mjs`（23 工具，stdio + Streamable HTTP） |
+| `mcp/dsh-mcp.mjs`（5 工具，stdio + HTTP） | `mcp/zcode-mcp.mjs`（24 工具，stdio + Streamable HTTP） |
 | `codex-plugin/`（skill 形式） | `lead-plugin/`（skill + CLI 脚本） |
 | `dsh_task` / `dsh_review` / `dsh_read_file` | `zcode_task` / `zcode_review` / `zcode_read_file` + 16 个扩展工具 |
 | 子 agent 会话（dsh 宿主内） | `zcode -p --json` 无头会话（可选 `zcode app-server` 会话操作） |
